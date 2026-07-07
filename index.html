@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; connect-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>RAK RUI Web Serial Firmware Uploader</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="container">
+      <h1>RAK RUI Web Serial Firmware Uploader</h1>
+
+      <section class="card setup-card">
+        <h2>Setup</h2>
+        <img
+          class="setup-image"
+          src="usb-serial-programmer-connection.jpeg"
+          alt="USB serial programmer wired to the hardware device with 3V3, RX, TX, and GND"
+        />
+        <p class="note">
+          Connect 3V3 to 3V3, RX to TX, TX to RX, and GND to GND. Then click <strong>Select Serial Port</strong> and choose the USB serial device from the popup to connect.
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>1) Serial Monitor</h2>
+        <div class="row wrap">
+          <button id="selectPortBtn">Select Serial Port</button>
+          <span id="portInfo" class="status">No port selected</span>
+          <button id="connectBtn" disabled>Connect</button>
+          <button id="disconnectBtn" disabled>Disconnect</button>
+          <span id="connectionStatus" class="status">Disconnected</span>
+        </div>
+
+        <details class="advanced">
+          <summary>Advanced Serial Settings</summary>
+          <div class="row wrap advanced-content">
+          <label>
+            Baud
+            <select id="baudRate">
+              <option>1200</option>
+              <option>2400</option>
+              <option>4800</option>
+              <option>9600</option>
+              <option>14400</option>
+              <option>19200</option>
+              <option>28800</option>
+              <option>38400</option>
+              <option>57600</option>
+              <option>76800</option>
+              <option selected="selected">115200</option>
+              <option>230400</option>
+              <option>460800</option>
+              <option>921600</option>
+              <option>1000000</option>
+            </select>
+          </label>
+          <label>
+            Data Bits
+            <select id="dataBits">
+              <option>8</option>
+              <option>7</option>
+            </select>
+          </label>
+          <label>
+            Parity
+            <select id="parity">
+              <option value="none">none</option>
+              <option value="even">even</option>
+              <option value="odd">odd</option>
+            </select>
+          </label>
+          <label>
+            Stop Bits
+            <select id="stopBits">
+              <option>1</option>
+              <option>2</option>
+            </select>
+          </label>
+          </div>
+        </details>
+
+        <div class="row wrap">
+          <label class="grow">
+            TX Text
+            <input id="txInput" type="text" placeholder="Type command (ex: AT+VER=?)" />
+          </label>
+          <label>
+            Line Ending
+            <select id="lineEnding">
+              <option value="none">None</option>
+              <option value="lf" selected>LF</option>
+              <option value="crlf">CRLF</option>
+              <option value="cr">CR</option>
+            </select>
+          </label>
+          <button id="sendBtn" disabled>Send</button>
+          <button id="clearLogBtn">Clear Log</button>
+          <label>
+            <input id="autoscroll" type="checkbox" checked />
+            Auto-scroll
+          </label>
+        </div>
+
+        <pre id="monitorLog" class="log" aria-label="Serial monitor output"></pre>
+      </section>
+
+      <section class="card">
+        <h2>2) Firmware Upload (RAK RUI)</h2>
+        <div class="row wrap">
+          <input id="firmwareFile" type="file" accept=".bin" />
+          <button id="uploadBtn" disabled>Upload Firmware</button>
+        </div>
+        <div class="row wrap">
+          <span id="firmwareFileInfo" class="status">No firmware file selected</span>
+        </div>
+        <div class="row wrap">
+          <progress id="uploadProgress" value="0" max="100"></progress>
+          <span id="uploadStatus" class="status">Idle</span>
+        </div>
+        <details class="advanced uploader-info">
+          <summary>More Info</summary>
+          <p class="note">
+            This uploader is based on the original Python implementation:
+            <a href="https://github.com/ScholliYT/RAK-STM32-RUI/blob/RUI_4.2-branch/tools/uploader_ymodem.py" target="_blank" rel="noopener noreferrer">tools/uploader_ymodem.py</a>.
+            It uses the same YMODEM-based process and is compatible with the RAK RUI3 bootloader. You can obtain the firmware file (like firmware.bin) from the manufacturer. 
+          </p>
+        </details>
+      </section>
+
+
+      <section class="card security-card" aria-label="Security notice">
+        <h2>Security and Privacy</h2>
+        <p class="note">
+          Local-only by design: this page does not use fetch, XHR, WebSocket, analytics, or other outbound network APIs.
+          Serial data stays between your browser and the selected USB serial port. The page also uses a strict Content Security Policy that blocks network connections.
+        </p>
+        <p class="note">
+          The only optional external navigation is the source-code link in the info section, and it opens only if you click it.
+        </p>
+      </section>
+
+      <p class="note global-note">
+        Browser requirements: Chromium-based browser with Web Serial support. Open from localhost or HTTPS.
+      </p>
+    </main>
+
+    <script src="app.js" type="module"></script>
+  </body>
+</html>

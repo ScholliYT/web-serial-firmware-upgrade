@@ -1,0 +1,154 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: #f2f4f7;
+  color: #111827;
+}
+
+.container {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 20px;
+}
+
+h1 {
+  margin: 0 0 16px;
+  font-size: 1.4rem;
+}
+
+.card {
+  background: #fff;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 16px;
+}
+
+.security-card {
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+
+.security-card h2 {
+  margin-bottom: 8px;
+}
+
+.setup-card {
+  border-color: #cbd5e1;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+}
+
+.setup-card h2 {
+  margin-bottom: 10px;
+}
+
+.setup-image {
+  display: block;
+  width: 100%;
+  max-width: 920px;
+  height: auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  margin-bottom: 10px;
+  background: #fff;
+}
+
+h2 {
+  margin: 0 0 10px;
+  font-size: 1.05rem;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.wrap {
+  flex-wrap: wrap;
+}
+
+label {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 0.9rem;
+}
+
+input[type="text"],
+select,
+button,
+input[type="file"] {
+  font-size: 0.9rem;
+  padding: 6px 8px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 220px;
+}
+
+.grow input {
+  width: 100%;
+}
+
+.log {
+  background: #0f172a;
+  color: #e5e7eb;
+  min-height: 300px;
+  max-height: 420px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 6px;
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.status {
+  font-size: 0.9rem;
+  color: #334155;
+}
+
+progress {
+  width: 300px;
+  max-width: 100%;
+}
+
+.note {
+  margin: 0;
+  color: #475569;
+  font-size: 0.85rem;
+}
+
+.advanced {
+  margin-bottom: 10px;
+}
+
+.advanced summary {
+  cursor: pointer;
+  font-size: 0.9rem;
+  color: #334155;
+  user-select: none;
+}
+
+.advanced-content {
+  margin-top: 8px;
+}
+
+.uploader-info {
+  margin-top: 8px;
+}
+
+.uploader-info .note {
+  margin-top: 8px;
+}
+
+.global-note {
+  margin-top: -4px;
+  margin-bottom: 16px;
+}
