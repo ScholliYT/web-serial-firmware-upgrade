@@ -28,15 +28,6 @@ h1 {
   margin-bottom: 16px;
 }
 
-.security-card {
-  border-color: #94a3b8;
-  background: #f8fafc;
-}
-
-.security-card h2 {
-  margin-bottom: 8px;
-}
-
 .setup-card {
   border-color: #cbd5e1;
   background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
@@ -44,6 +35,10 @@ h1 {
 
 .setup-card h2 {
   margin-bottom: 10px;
+}
+
+.setup-card .note + .note {
+  margin-top: 6px;
 }
 
 .setup-image {
@@ -81,6 +76,8 @@ label {
 }
 
 input[type="text"],
+input[type="password"],
+input[type="number"],
 select,
 button,
 input[type="file"] {
@@ -140,12 +137,19 @@ progress {
   margin-top: 8px;
 }
 
-.uploader-info {
-  margin-top: 8px;
+.provision-fields {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
 }
 
-.uploader-info .note {
-  margin-top: 8px;
+.provision-fields input[type="number"] {
+  width: 5em;
+}
+
+#provisionStatus {
+  margin: 0;
 }
 
 .global-note {

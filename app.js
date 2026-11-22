@@ -1,3 +1,6 @@
+import { Stm32Recovery, applicationOnly, parseRecoveryHex } from './stm32-recovery.js';
+import { RuiAt, validateProvisioning } from './lorawan-provisioning.js';
+
 const SOH = 0x01;
 const STX = 0x02;
 const EOT = 0x04;
@@ -101,6 +104,8 @@ class SerialManager {
     this.reader = null;
     this.writer = null;
     this.readLoopActive = false;
+    this.readTask = null;
+    this.options = null;
     this.byteQueue = new ByteQueue();
     this.onBytes = onBytes;
   }
@@ -122,10 +127,11 @@ class SerialManager {
     }
 
     await this.port.open(options);
+    this.options = options;
     this.writer = this.port.writable.getWriter();
     this.reader = this.port.readable.getReader();
     this.readLoopActive = true;
-    this._startReadLoop();
+    this.readTask = this._startReadLoop();
   }
 
   async close() {
@@ -137,8 +143,10 @@ class SerialManager {
       } catch (_) {
         // no-op
       }
+      await this.readTask;
       this.reader.releaseLock();
       this.reader = null;
+      this.readTask = null;
     }
 
     if (this.writer) {
@@ -155,17 +163,7 @@ class SerialManager {
     }
 
     this.byteQueue.clear();
-  }
-
-  async reopenWithBaud(baudRate, currentUiOptions) {
-    await this.close();
-    await this.open({
-      baudRate,
-      dataBits: Number(currentUiOptions.dataBits),
-      stopBits: Number(currentUiOptions.stopBits),
-      parity: currentUiOptions.parity,
-      flowControl: 'none',
-    });
+    this.options = null;
   }
 
   async writeBytes(bytes) {
@@ -178,13 +176,6 @@ class SerialManager {
   async writeText(text) {
     const bytes = new TextEncoder().encode(text);
     await this.writeBytes(bytes);
-  }
-
-  async writeSlowAscii(text, delayMs = 100) {
-    for (const ch of text) {
-      await this.writeText(ch);
-      await sleep(delayMs);
-    }
   }
 
   flushRxBuffer() {
@@ -239,7 +230,7 @@ class SerialManager {
       this.readLoopActive = false;
     };
 
-    run();
+    return run();
   }
 }
 
@@ -483,20 +474,71 @@ const ui = {
   monitorLog: document.getElementById('monitorLog'),
   autoscroll: document.getElementById('autoscroll'),
   firmwareFile: document.getElementById('firmwareFile'),
-  firmwareFileInfo: document.getElementById('firmwareFileInfo'),
   uploadBtn: document.getElementById('uploadBtn'),
   uploadProgress: document.getElementById('uploadProgress'),
   uploadStatus: document.getElementById('uploadStatus'),
+  updateMethod: document.getElementById('updateMethod'),
+  ruiUpdate: document.getElementById('ruiUpdate'),
+  stm32Update: document.getElementById('stm32Update'),
+  automaticBoot: document.getElementById('automaticBoot'),
+  recoveryInstructions: document.getElementById('recoveryInstructions'),
+  recoveryFile: document.getElementById('recoveryFile'),
+  includeRakBootloader: document.getElementById('includeRakBootloader'),
+  recoveryBtn: document.getElementById('recoveryBtn'),
+  startFirmwareBtn: document.getElementById('startFirmwareBtn'),
+  recoveryProgress: document.getElementById('recoveryProgress'),
+  recoveryStatus: document.getElementById('recoveryStatus'),
+  provisionForm: document.getElementById('provisionForm'),
+  provisionFields: document.getElementById('provisionFields'),
+  loadSettingsBtn: document.getElementById('loadSettingsBtn'),
+  provisionBtn: document.getElementById('provisionBtn'),
+  provisionStatus: document.getElementById('provisionStatus'),
+  devEui: document.getElementById('devEui'),
+  joinEui: document.getElementById('joinEui'),
+  appKey: document.getElementById('appKey'),
+  showAppKey: document.getElementById('showAppKey'),
+  provisionBand: document.getElementById('provisionBand'),
+  provisionClass: document.getElementById('provisionClass'),
+  provisionAdr: document.getElementById('provisionAdr'),
+  provisionConfirmed: document.getElementById('provisionConfirmed'),
+  provisionRate: document.getElementById('provisionRate'),
+  provisionInterval: document.getElementById('provisionInterval'),
+  provisionAttempts: document.getElementById('provisionAttempts'),
+  provisionLbt: document.getElementById('provisionLbt'),
+  provisionLbtRssi: document.getElementById('provisionLbtRssi'),
+  provisionLbtScanTime: document.getElementById('provisionLbtScanTime'),
 };
 
-let activeUpload = false;
-let selectedPort = false;
+const provisionInputs = {
+  devEui: ui.devEui,
+  joinEui: ui.joinEui,
+  appKey: ui.appKey,
+  band: ui.provisionBand,
+  deviceClass: ui.provisionClass,
+  adr: ui.provisionAdr,
+  confirmed: ui.provisionConfirmed,
+  dataRate: ui.provisionRate,
+  joinPeriod: ui.provisionInterval,
+  joinAttempts: ui.provisionAttempts,
+  lbt: ui.provisionLbt,
+  lbtRssi: ui.provisionLbtRssi,
+  lbtScanTime: ui.provisionLbtScanTime,
+};
+
+let busy = false;
+let romSession = false;
+let recoveryVerified = false;
+let automaticRecoveryDetected = false;
+let recoveryImage = null;
+let suppressMonitor = false;
 
 const serial = new SerialManager((chunk) => {
-  appendMonitor(chunkToDisplay(chunk));
+  if (!romSession && !suppressMonitor) appendMonitor(chunkToDisplay(chunk));
 });
 
 const ymodem = new YModemSender(serial, (msg) => appendMonitor(`[${timestamp()}] ${msg}\n`));
+const stm32 = new Stm32Recovery(serial);
+const ruiAt = new RuiAt(serial);
 
 function timestamp() {
   return new Date().toLocaleTimeString();
@@ -583,38 +625,86 @@ function updatePortInfo() {
   ui.portInfo.textContent = formatPortInfo(serial.port);
 }
 
-function setConnectedUi(connected) {
-  ui.connectionStatus.textContent = connected ? 'Connected' : 'Disconnected';
-  ui.connectBtn.disabled = connected || !selectedPort;
-  ui.disconnectBtn.disabled = !connected;
-  ui.sendBtn.disabled = !connected;
-  ui.uploadBtn.disabled = !connected || activeUpload;
+function updateControls() {
+  const supported = 'serial' in navigator;
+  const connected = Boolean(serial.port?.readable && serial.writer);
+  const application = connected && !romSession;
+  if (connected) {
+    ui.connectionStatus.textContent = romSession ? 'Serial open at 115200 8E1' : 'Connected';
+  } else {
+    ui.connectionStatus.textContent = supported ? 'Disconnected' : 'Web Serial unsupported in this browser';
+  }
+  ui.selectPortBtn.disabled = busy || connected || !supported;
+  ui.connectBtn.disabled = busy || connected || !serial.port;
+  ui.disconnectBtn.disabled = busy || !connected;
+  ui.sendBtn.disabled = busy || !application;
+  ui.firmwareFile.disabled = busy;
+  ui.uploadBtn.disabled = busy || !application;
+  ui.updateMethod.disabled = busy;
+  ui.automaticBoot.disabled = busy || (romSession && recoveryVerified);
+  ui.recoveryFile.disabled = busy;
+  ui.includeRakBootloader.disabled = busy || !recoveryImage?.includesBootloader;
+  ui.recoveryBtn.disabled = busy || !serial.port || !recoveryImage;
+  ui.startFirmwareBtn.hidden = !automaticRecoveryDetected;
+  ui.startFirmwareBtn.disabled = busy || !connected || !romSession || !recoveryVerified || !automaticRecoveryDetected;
+  ui.provisionFields.disabled = busy;
+  ui.loadSettingsBtn.disabled = busy || !application;
+  ui.provisionBtn.disabled = busy || !application;
 }
 
-function setUploadState(inProgress, statusText) {
-  activeUpload = inProgress;
-  ui.uploadStatus.textContent = statusText;
-  ui.uploadBtn.disabled = inProgress || !serial.port || !serial.port.readable;
-  ui.connectBtn.disabled = inProgress || (serial.port && serial.port.readable) || !selectedPort;
-  ui.disconnectBtn.disabled = inProgress || !(serial.port && serial.port.readable);
-  ui.sendBtn.disabled = inProgress || !(serial.port && serial.port.readable);
+function setBusy(value) {
+  busy = value;
+  updateControls();
+}
+
+function fixedSerialOptions(parity) {
+  return { baudRate: DEFAULT_BAUD, dataBits: 8, stopBits: 1, parity, flowControl: 'none', bufferSize: 4096 };
+}
+
+function showSerialOptions(parity) {
+  ui.baudRate.value = String(DEFAULT_BAUD);
+  ui.dataBits.value = '8';
+  ui.stopBits.value = '1';
+  ui.parity.value = parity;
+}
+
+async function idleControlSignals() {
+  try {
+    await serial.port.setSignals({ requestToSend: true }); // RTS# low: BOOT low.
+    await serial.port.setSignals({ dataTerminalReady: false }); // DTR# high: release Reset.
+  } catch (_) {
+    // Adapters without modem outputs can still be used with manual buttons.
+  }
+}
+
+async function resetWithBoot(bootHigh) {
+  await serial.port.setSignals({ dataTerminalReady: true });
+  await serial.port.setSignals({ requestToSend: !bootHigh });
+  await sleep(50);
+  serial.flushRxBuffer();
+  await serial.port.setSignals({ dataTerminalReady: false });
+  await sleep(100);
+  await serial.port.setSignals({ requestToSend: true });
+}
+
+async function useRuiPort(baudRate) {
+  const options = { ...fixedSerialOptions('none'), baudRate };
+  if (serial.options && ['baudRate', 'dataBits', 'parity', 'stopBits'].every((key) => serial.options[key] === options[key])) {
+    return; // Reopening the FTDI port can toggle Reset and interrupt the RUI bootloader.
+  }
+  await serial.open(options);
+  if (ui.automaticBoot.checked) await idleControlSignals();
 }
 
 async function checkBootMode() {
   serial.flushRxBuffer();
-
-  await serial.writeSlowAscii('at+\r\n', 100);
-  await sleep(500);
-  await serial.writeText('at+\r\n');
-
-  const rx = await serial.readUntilSilence(300, 2500);
-  const text = new TextDecoder().decode(rx);
-
-  if (text.includes('AT not support')) {
+  await serial.writeText('AT+BOOTSTATUS\r\n');
+  const status = new TextDecoder().decode(await serial.readUntilSilence(200, 900));
+  if (/\bboot mode\b|AT not support/i.test(status)) {
     appendMonitor(`[${timestamp()}] Device is in boot mode\n`);
 
     serial.flushRxBuffer();
-    await serial.writeSlowAscii('at+ver=?\r\n', 80);
+    await serial.writeText('AT+VERSION\r\n');
     const versionRx = await serial.readUntilSilence(300, 2000);
     const version = new TextDecoder().decode(versionRx).trim();
     appendMonitor(`[${timestamp()}] Bootloader version: ${version || '(no response)'}\n`);
@@ -631,12 +721,12 @@ async function detectBaudrateAndEnterBoot() {
   for (const baud of BAUD_SCAN_ORDER) {
     appendMonitor(`[${timestamp()}] Trying baud ${baud}...\n`);
 
-    await serial.reopenWithBaud(baud, currentSerialOptions());
+    await useRuiPort(baud);
     serial.flushRxBuffer();
 
     await serial.writeText('\r\n\r\n');
     await sleep(500);
-    await serial.writeText('at\r\n');
+    await serial.writeText('AT\r\n');
     await sleep(1000);
 
     const rx = await serial.readUntilSilence(300, 1500);
@@ -644,10 +734,10 @@ async function detectBaudrateAndEnterBoot() {
 
     if (text.includes('OK') || text.includes('AT_ERROR')) {
       appendMonitor(`[${timestamp()}] Baud detected: ${baud}. Sending AT+BOOT...\n`);
-      await serial.writeText('at+boot\r\n');
+      await serial.writeText('AT+BOOT\r\n');
       await sleep(800);
 
-      await serial.reopenWithBaud(DEFAULT_BAUD, currentSerialOptions());
+      await useRuiPort(DEFAULT_BAUD);
       return true;
     }
   }
@@ -656,10 +746,9 @@ async function detectBaudrateAndEnterBoot() {
 }
 
 async function ensureBootMode() {
-  await serial.reopenWithBaud(DEFAULT_BAUD, currentSerialOptions());
+  await useRuiPort(DEFAULT_BAUD);
 
-  let bootMode = await checkBootMode();
-  if (bootMode) {
+  if (await checkBootMode()) {
     return true;
   }
 
@@ -668,9 +757,7 @@ async function ensureBootMode() {
     return false;
   }
 
-  await serial.reopenWithBaud(DEFAULT_BAUD, currentSerialOptions());
-  bootMode = await checkBootMode();
-  return bootMode;
+  return checkBootMode();
 }
 
 async function enterUpdateMode() {
@@ -684,34 +771,46 @@ async function enterUpdateMode() {
 }
 
 ui.selectPortBtn.addEventListener('click', async () => {
+  setBusy(true);
   try {
     await serial.requestPort();
-    selectedPort = true;
     updatePortInfo();
-    ui.connectionStatus.textContent = 'Ready to connect';
-    ui.connectBtn.disabled = false;
   } catch (err) {
     appendMonitor(`[${timestamp()}] Port selection cancelled or failed: ${err.message}\n`);
+  } finally {
+    setBusy(false);
   }
 });
 
 ui.connectBtn.addEventListener('click', async () => {
+  setBusy(true);
   try {
     await serial.open(currentSerialOptions());
-    setConnectedUi(true);
+    if (ui.automaticBoot.checked) await idleControlSignals();
     appendMonitor(`[${timestamp()}] Connected at ${ui.baudRate.value} baud\n`);
   } catch (err) {
+    await serial.close();
     appendMonitor(`[${timestamp()}] Connect failed: ${err.message}\n`);
+  } finally {
+    setBusy(false);
   }
 });
 
 ui.disconnectBtn.addEventListener('click', async () => {
+  setBusy(true);
   try {
     await serial.close();
-    setConnectedUi(false);
+    romSession = false;
+    recoveryVerified = false;
+    automaticRecoveryDetected = false;
+    ui.provisionForm.reset();
+    showAppKey();
+    ui.provisionStatus.textContent = 'Connect to the running firmware.';
     appendMonitor(`[${timestamp()}] Disconnected\n`);
   } catch (err) {
     appendMonitor(`[${timestamp()}] Disconnect failed: ${err.message}\n`);
+  } finally {
+    setBusy(false);
   }
 });
 
@@ -740,31 +839,22 @@ ui.clearLogBtn.addEventListener('click', () => {
   ui.monitorLog.textContent = '';
 });
 
-ui.firmwareFile.addEventListener('change', () => {
-  const file = ui.firmwareFile.files?.[0];
-  if (!file) {
-    ui.firmwareFileInfo.textContent = 'No firmware file selected';
-    return;
-  }
-
-  ui.firmwareFileInfo.textContent = `${file.name} (${humanReadableBytes(file.size)})`;
-});
-
 ui.uploadBtn.addEventListener('click', async () => {
   const file = ui.firmwareFile.files?.[0];
   if (!file) {
-    appendMonitor(`[${timestamp()}] Select a firmware file first.\n`);
+    ui.uploadStatus.textContent = 'Select a .bin file.';
     return;
   }
 
+  setBusy(true);
   try {
-    setUploadState(true, 'Preparing...');
+    ui.uploadStatus.textContent = 'Preparing…';
     ui.uploadProgress.value = 0;
     appendMonitor(`[${timestamp()}] Upload starting for ${file.name} (${humanReadableBytes(file.size)})\n`);
 
     const inBootMode = await ensureBootMode();
     if (!inBootMode) {
-      throw new Error('Device did not enter boot mode.');
+      throw new Error('RUI bootloader did not respond.');
     }
 
     await enterUpdateMode();
@@ -776,23 +866,237 @@ ui.uploadBtn.addEventListener('click', async () => {
     });
 
     ui.uploadProgress.value = 100;
-    setUploadState(false, 'Upload complete');
+    ui.uploadStatus.textContent = 'Upload complete';
     appendMonitor(`[${timestamp()}] Upgrade Complete\n`);
 
-    await serial.reopenWithBaud(currentSerialOptions().baudRate, currentSerialOptions());
+    showSerialOptions('none');
   } catch (err) {
-    setUploadState(false, `Failed: ${err.message}`);
+    ui.uploadStatus.textContent = `Failed: ${err.message}`;
     appendMonitor(`[${timestamp()}] Upload failed: ${err.message}\n`);
+  } finally {
+    setBusy(false);
   }
+});
+
+function showUpdateMethod() {
+  const useRecovery = ui.updateMethod.value === 'stm32';
+  ui.ruiUpdate.hidden = useRecovery;
+  ui.stm32Update.hidden = !useRecovery;
+}
+
+function showBootInstructions() {
+  ui.recoveryInstructions.textContent = ui.automaticBoot.checked ?
+    'Use the web controls while RTS and DTR are wired.' :
+    'Disconnect RTS and DTR. Hold BOOT, press RESET once, then release BOOT. The bootloader is silent.';
+}
+
+ui.updateMethod.addEventListener('change', showUpdateMethod);
+ui.automaticBoot.addEventListener('change', showBootInstructions);
+ui.recoveryFile.addEventListener('change', async () => {
+  const file = ui.recoveryFile.files?.[0];
+  recoveryImage = null;
+  ui.includeRakBootloader.checked = false;
+  ui.recoveryProgress.value = 0;
+  ui.recoveryStatus.textContent = file ? 'Checking HEX…' : 'Select a recovery HEX.';
+  updateControls();
+  if (!file) return;
+
+  try {
+    if (file.size > 4 * 1024 * 1024) throw new Error('The recovery HEX exceeds the Fencyboy v2 flash image size.');
+    const text = await file.text();
+    if (ui.recoveryFile.files?.[0] !== file) return;
+    recoveryImage = parseRecoveryHex(text);
+    ui.includeRakBootloader.checked = recoveryImage.includesBootloader;
+    ui.recoveryStatus.textContent = recoveryImage.includesBootloader ?
+      'Combined HEX selected.' : 'Application-only HEX selected.';
+  } catch (err) {
+    if (ui.recoveryFile.files?.[0] !== file) return;
+    ui.recoveryStatus.textContent = `Invalid recovery HEX. ${err.message}`;
+  }
+  updateControls();
+});
+
+async function enterStm32Recovery(tryAutomatic) {
+  try {
+    await stm32.synchronize();
+    return false; // The STM32 was already in ROM mode.
+  } catch (err) {
+    if (!tryAutomatic) throw err;
+  }
+
+  ui.recoveryStatus.textContent = 'Detecting automatic BOOT and RESET…';
+  try {
+    await resetWithBoot(true);
+    await stm32.synchronize();
+    appendMonitor(`[${timestamp()}] Automatic BOOT and RESET detected.\n`);
+    return true;
+  } catch (_) {
+    await idleControlSignals();
+    ui.automaticBoot.checked = false;
+    showBootInstructions();
+    throw new Error('Automatic boot unavailable. Follow the button sequence above and retry.');
+  }
+}
+
+ui.recoveryBtn.addEventListener('click', async () => {
+  if (!recoveryImage || busy || !serial.port) return;
+
+  const image = ui.includeRakBootloader.checked ? recoveryImage : applicationOnly(recoveryImage);
+  const automatic = ui.automaticBoot.checked;
+  setBusy(true);
+  ui.recoveryProgress.value = 0;
+  try {
+    recoveryVerified = false;
+    automaticRecoveryDetected = false;
+    romSession = true;
+    ui.recoveryStatus.textContent = 'Connecting to the STM32 ROM bootloader…';
+    await serial.open(fixedSerialOptions('even'));
+    automaticRecoveryDetected = await enterStm32Recovery(automatic);
+    await stm32.connect(image.includesBootloader);
+    appendMonitor(`[${timestamp()}] STM32WL ROM bootloader connected. ${image.pages.size} firmware pages to program.\n`);
+    await stm32.flash(image, (stage, completed, total) => {
+      const percent = Math.floor(completed * 100 / total);
+      ui.recoveryProgress.value = percent;
+      const status = `${stage} (${percent}%)`;
+      if (ui.recoveryStatus.textContent !== status) ui.recoveryStatus.textContent = status;
+    });
+    recoveryVerified = true;
+    appendMonitor(`[${timestamp()}] STM32 recovery image verified.\n`);
+    if (automaticRecoveryDetected) {
+      ui.recoveryStatus.textContent = 'Verified. Click Start Firmware.';
+    } else {
+      showSerialOptions('none');
+      await serial.open(fixedSerialOptions('none'));
+      romSession = false;
+      ui.recoveryStatus.textContent = 'Verified. Press RESET once with BOOT released. Check the serial monitor.';
+    }
+  } catch (err) {
+    if (romSession && serial.port?.readable && automatic) await idleControlSignals();
+    ui.recoveryStatus.textContent = recoveryVerified ?
+      `Verified. Reconnect at 115200 8N1 and press RESET with BOOT released. ${err.message}` :
+      `Recovery failed. ${err.message}`;
+    appendMonitor(`[${timestamp()}] ${ui.recoveryStatus.textContent}\n`);
+  } finally {
+    if (!serial.port?.readable) romSession = false;
+    setBusy(false);
+  }
+});
+
+ui.startFirmwareBtn.addEventListener('click', async () => {
+  if (busy || !romSession || !recoveryVerified || !automaticRecoveryDetected) return;
+  setBusy(true);
+  try {
+    await serial.open(fixedSerialOptions('none'));
+    showSerialOptions('none');
+    romSession = false;
+    recoveryVerified = false;
+    automaticRecoveryDetected = false;
+    ui.recoveryStatus.textContent = 'Starting the firmware…';
+    await resetWithBoot(false);
+    await ruiAt.waitForApplication();
+    ui.recoveryStatus.textContent = 'Firmware started. Load settings in Step 3.';
+  } catch (err) {
+    ui.recoveryStatus.textContent = `Start failed. ${err.message}`;
+  } finally {
+    if (!serial.port?.readable) romSession = false;
+    setBusy(false);
+  }
+});
+
+function showAppKey() {
+  ui.appKey.type = ui.showAppKey.checked ? 'text' : 'password';
+}
+
+function clearAppKey() {
+  ui.appKey.value = '';
+  ui.showAppKey.checked = false;
+  showAppKey();
+}
+
+ui.showAppKey.addEventListener('change', showAppKey);
+
+async function withDeviceSettings(operation, errorPrefix) {
+  setBusy(true);
+  suppressMonitor = true; // Readbacks and command echoes can contain the AppKey.
+  try {
+    const current = serial.options;
+    if (current.baudRate !== DEFAULT_BAUD || current.dataBits !== 8 || current.stopBits !== 1 || current.parity !== 'none') {
+      await serial.open(fixedSerialOptions('none'));
+      if (ui.automaticBoot.checked) await idleControlSignals();
+      showSerialOptions('none');
+    }
+    await operation();
+  } catch (err) {
+    clearAppKey();
+    // Close with logging muted so a delayed credential response stays private.
+    await serial.close();
+    ui.provisionStatus.textContent = `${errorPrefix} ${err.message} Reconnect to retry.`;
+  } finally {
+    serial.flushRxBuffer();
+    suppressMonitor = false;
+    setBusy(false);
+  }
+}
+
+const joinedStatus = 'Joined. Disconnect, unplug the adapter, then reconnect the battery.';
+
+ui.loadSettingsBtn.addEventListener('click', async () => {
+  if (busy || romSession || !serial.port?.readable) return;
+  clearAppKey();
+  ui.provisionStatus.textContent = 'Reading LoRaWAN settings…';
+  await withDeviceSettings(async () => {
+    const settings = await ruiAt.readSettings();
+    if (!settings) {
+      ui.provisionStatus.textContent = 'LoRaWAN is off. Enter settings, then save.';
+      return;
+    }
+    for (const [name, input] of Object.entries(provisionInputs)) {
+      if (input.type === 'checkbox') input.checked = settings[name] === '1';
+      else input.value = settings[name];
+    }
+    if (settings.joinMode !== '1') {
+      ui.provisionStatus.textContent = 'Review OTAA credentials. Saving switches to OTAA.';
+      return;
+    }
+    if (settings.joined) {
+      ui.provisionStatus.textContent = `Settings loaded. ${joinedStatus}`;
+    } else if (settings.autoJoin) {
+      ui.provisionStatus.textContent = 'Settings loaded. Auto-join is on. Check the network server.';
+    } else {
+      ui.provisionStatus.textContent = 'Settings loaded. Auto-join is off. Save to enable it.';
+    }
+  }, 'Could not load device settings.');
+});
+
+ui.provisionForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (busy || romSession || !serial.port?.readable) return;
+
+  let profile;
+  try {
+    profile = validateProvisioning(Object.fromEntries(
+      Object.entries(provisionInputs).map(([name, input]) => [name, input.type === 'checkbox' ? String(Number(input.checked)) : input.value]),
+    ));
+  } catch (err) {
+    ui.provisionStatus.textContent = err.message;
+    return;
+  }
+
+  clearAppKey();
+  await withDeviceSettings(async () => {
+    const joined = await ruiAt.provision(profile, (status) => { ui.provisionStatus.textContent = status; });
+    ui.provisionStatus.textContent = joined ? `Settings saved. ${joinedStatus}` :
+      'Settings saved. Check the monitor or server for a join.';
+  }, 'Could not save device settings.');
 });
 
 (function init() {
   updatePortInfo();
+  updateControls();
+  showUpdateMethod();
+  showBootInstructions();
+  showAppKey();
   if (!('serial' in navigator)) {
-    ui.connectionStatus.textContent = 'Web Serial unsupported in this browser';
-    ui.selectPortBtn.disabled = true;
-    ui.connectBtn.disabled = true;
-    ui.uploadBtn.disabled = true;
     appendMonitor('Web Serial API is not available. Use a Chromium-based browser.\n');
   }
 })();

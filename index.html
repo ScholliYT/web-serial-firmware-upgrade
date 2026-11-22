@@ -8,12 +8,12 @@
       content="default-src 'self'; connect-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     />
     <meta name="referrer" content="no-referrer" />
-    <title>RAK RUI Web Serial Firmware Uploader</title>
+    <title>Fencyboy Firmware Updater</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <main class="container">
-      <h1>RAK RUI Web Serial Firmware Uploader</h1>
+      <h1>Fencyboy Firmware Updater</h1>
 
       <section class="card setup-card">
         <h2>Setup</h2>
@@ -23,7 +23,10 @@
           alt="USB serial programmer wired to the hardware device with 3V3, RX, TX, and GND"
         />
         <p class="note">
-          Connect 3V3 to 3V3, RX to TX, TX to RX, and GND to GND. Then click <strong>Select Serial Port</strong> and choose the USB serial device from the popup to connect.
+          Wire 3V3 to 3V3, GND to GND, TX to RX, and RX to TX. Use <strong>Select Serial Port</strong>, then <strong>Connect</strong>.
+        </p>
+        <p class="note">
+          For automatic STM32 recovery, optionally wire RTS to BOOT and DTR to RESET using 3.3 V logic.
         </p>
       </section>
 
@@ -87,8 +90,8 @@
 
         <div class="row wrap">
           <label class="grow">
-            TX Text
-            <input id="txInput" type="text" placeholder="Type command (ex: AT+VER=?)" />
+            Command
+            <input id="txInput" type="text" placeholder="AT+VER=?" />
           </label>
           <label>
             Line Ending
@@ -111,45 +114,101 @@
       </section>
 
       <section class="card">
-        <h2>2) Firmware Upload (RAK RUI)</h2>
-        <div class="row wrap">
-          <input id="firmwareFile" type="file" accept=".bin" />
-          <button id="uploadBtn" disabled>Upload Firmware</button>
+        <h2>2) Firmware Update</h2>
+        <label class="row">
+          Update method
+          <select id="updateMethod">
+            <option value="stm32" selected>STM32 Bootloader (.hex)</option>
+            <option value="rui">RAK RUI (YMODEM, .bin)</option>
+          </select>
+        </label>
+        <div id="ruiUpdate" hidden>
+          <div class="row wrap">
+            <input id="firmwareFile" type="file" accept=".bin" aria-label="Firmware file (.bin)" />
+            <button id="uploadBtn" disabled>Upload Firmware</button>
+          </div>
+          <div class="row wrap">
+            <progress id="uploadProgress" value="0" max="100" aria-label="Upload progress"></progress>
+            <span id="uploadStatus" class="status" role="status"></span>
+          </div>
         </div>
-        <div class="row wrap">
-          <span id="firmwareFileInfo" class="status">No firmware file selected</span>
+
+        <div id="stm32Update">
+          <label class="row">
+            <input id="automaticBoot" type="checkbox" checked />
+            Auto-detect BOOT and RESET wiring
+          </label>
+          <p id="recoveryInstructions" class="note row">Use the web controls while RTS and DTR are wired.</p>
+          <div class="row wrap">
+            <label>Recovery image <input id="recoveryFile" type="file" accept=".hex" /></label>
+            <label><input id="includeRakBootloader" type="checkbox" disabled /> Include flashing RAK bootloader</label>
+          </div>
+          <div class="row wrap">
+            <button id="recoveryBtn" disabled>Flash and Verify</button>
+            <button id="startFirmwareBtn" disabled hidden>Start Firmware</button>
+            <span class="note">About 2 minutes</span>
+          </div>
+          <div class="row wrap">
+            <progress id="recoveryProgress" value="0" max="100" aria-label="Recovery progress"></progress>
+            <span id="recoveryStatus" class="status" role="status">Select a recovery HEX.</span>
+          </div>
         </div>
-        <div class="row wrap">
-          <progress id="uploadProgress" value="0" max="100"></progress>
-          <span id="uploadStatus" class="status">Idle</span>
-        </div>
-        <details class="advanced uploader-info">
-          <summary>More Info</summary>
-          <p class="note">
-            This uploader is based on the original Python implementation:
-            <a href="https://github.com/ScholliYT/RAK-STM32-RUI/blob/RUI_4.2-branch/tools/uploader_ymodem.py" target="_blank" rel="noopener noreferrer">tools/uploader_ymodem.py</a>.
-            It uses the same YMODEM-based process and is compatible with the RAK RUI3 bootloader. You can obtain the firmware file (like firmware.bin) from the manufacturer. 
-          </p>
-        </details>
       </section>
 
-
-      <section class="card security-card" aria-label="Security notice">
-        <h2>Security and Privacy</h2>
-        <p class="note">
-          Local-only by design: this page does not use fetch, XHR, WebSocket, analytics, or other outbound network APIs.
-          Serial data stays between your browser and the selected USB serial port. The page also uses a strict Content Security Policy that blocks network connections.
-        </p>
-        <p class="note">
-          The only optional external navigation is the source-code link in the info section, and it opens only if you click it.
-        </p>
-        <p class="note">
-          You can read the <a href="https://github.com/ScholliYT/web-serial-firmware-upgrade" target="_blank" rel="noopener noreferrer">open source code</a> and verify it.
-        </p>
+      <section class="card" aria-labelledby="provisionHeading">
+        <h2 id="provisionHeading">3) LoRaWAN Settings</h2>
+        <p class="note row">After startup, load settings and compare with the network server. Save to apply changes or enable auto-join.</p>
+        <form id="provisionForm" autocomplete="off">
+          <fieldset id="provisionFields" class="provision-fields">
+            <div class="row wrap">
+              <button id="loadSettingsBtn" type="button" disabled>Load Device Settings</button>
+            </div>
+            <div class="row wrap">
+              <label>DevEUI <input id="devEui" type="text" size="18" minlength="16" maxlength="16" pattern="[0-9A-Fa-f]{16}" required spellcheck="false" autocapitalize="off" /></label>
+              <label>JoinEUI (AppEUI) <input id="joinEui" type="text" size="18" minlength="16" maxlength="16" pattern="[0-9A-Fa-f]{16}" required spellcheck="false" autocapitalize="off" /></label>
+              <label>AppKey <input id="appKey" type="password" size="24" minlength="32" maxlength="32" pattern="[0-9A-Fa-f]{32}" required autocomplete="off" spellcheck="false" /></label>
+              <label><input id="showAppKey" type="checkbox" /> Show AppKey</label>
+              <label>
+                Region
+                <select id="provisionBand" required>
+                  <option value="">Select region</option>
+                  <option value="4">EU868</option>
+                  <option value="8">AS923-1 (Japan)</option>
+                </select>
+              </label>
+            </div>
+            <details class="advanced">
+              <summary>Join and radio settings</summary>
+              <div class="row wrap advanced-content">
+                <label>
+                  LoRaWAN class
+                  <select id="provisionClass"><option>A</option><option>B</option><option>C</option></select>
+                </label>
+                <label><input id="provisionAdr" type="checkbox" checked /> Adaptive data rate (ADR)</label>
+                <label><input id="provisionConfirmed" type="checkbox" /> Confirmed uplinks</label>
+                <label>Initial data rate <input id="provisionRate" type="number" min="0" max="5" value="5" required /></label>
+                <label>Retry interval (s) <input id="provisionInterval" type="number" min="7" max="255" value="30" required /></label>
+                <label>Join attempts <input id="provisionAttempts" type="number" min="0" max="255" value="50" required /></label>
+              </div>
+              <div class="row wrap">
+                <label><input id="provisionLbt" type="checkbox" /> Listen-before-talk (LBT)</label>
+                <label>LBT RSSI threshold (dBm) <input id="provisionLbtRssi" type="number" min="-32768" max="0" value="-80" required /></label>
+                <label>LBT scan time (ms) <input id="provisionLbtScanTime" type="number" min="0" max="4294967295" value="5" required /></label>
+              </div>
+              <p class="note">Saving enables OTAA auto-join and restarts the device.</p>
+            </details>
+            <div class="row wrap">
+              <button id="provisionBtn" type="submit" disabled>Save Settings and Join</button>
+            </div>
+          </fieldset>
+          <p id="provisionStatus" class="status" role="status">Connect to the running firmware.</p>
+        </form>
       </section>
+
 
       <p class="note global-note">
-        Browser requirements: Chromium-based browser with Web Serial support. Open from localhost or HTTPS.
+        Browser requirements: Chromium-based browser with Web Serial support. Open via HTTPS or localhost. Serial data stays local. Step 3 keeps AppKeys out of the monitor.
+        <a href="https://github.com/ScholliYT/web-serial-firmware-upgrade" target="_blank" rel="noopener noreferrer">Source code</a>
       </p>
     </main>
 
